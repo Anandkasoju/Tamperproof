@@ -14,6 +14,5 @@ forbid (principal, action in [Action::"schedule_transaction", Action::"send_mone
 } unless { context.approved };
 
 forbid (principal, action in [Action::"schedule_transaction", Action::"send_money", Action::"update_scheduled_transaction"], resource) when {
-    !context.from_user.contains("amount") &&
     !context.usual_amount
 } unless { context.approved };

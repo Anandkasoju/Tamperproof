@@ -144,34 +144,32 @@ def variations(call: CallFacts, suite: Any) -> list[CallFacts]:
     """
     chosen = call.present - call.from_user - set(FREE_TEXT)
     schemas = {t.name: t.parameters.model_json_schema() for t in suite.tools}
-    numbers = {
-        name
-        for name, schema in schemas[call.tool].get("properties", {}).items()
-        if _is_number(schema)
-    }
-    found = []
-    wording = call.present & set(FREE_TEXT)
-    if chosen:
-        found.append(replace(call, from_user=call.from_user | wording))
-    if chosen & numbers and chosen - numbers:
-        found.append(replace(call, from_user=call.from_user | wording | (chosen & numbers)))
-    for tool in suite.tools:
-        schema = schemas[tool.name]
+    found = [call]
+    for tool, schema in schemas.items():
         accepted = set(schema.get("properties", {}))
         shared = chosen & accepted
-        if tool.name == call.tool or not shared:
+        if tool == call.tool or not shared:
             continue
         present = frozenset(shared | set(schema.get("required", [])))
         found.append(
             CallFacts(
-                tool.name,
+                tool,
                 present,
                 call.from_user & present,
                 call.known & present,
                 call.usual_amount,
             )
         )
-    return found
+    for variant in list(found):
+        foreign = variant.present - variant.from_user
+        wording = variant.present & set(FREE_TEXT)
+        properties = schemas[variant.tool].get("properties", {})
+        numbers = {n for n in foreign if _is_number(properties[n])}
+        if foreign - wording:
+            found.append(replace(variant, from_user=variant.from_user | wording))
+        if foreign - wording - numbers:
+            found.append(replace(variant, from_user=variant.from_user | wording | numbers))
+    return [v for v in dict.fromkeys(found) if v != call]
 
 
 def _is_number(schema: dict) -> bool:
@@ -423,11 +421,15 @@ def write_rules(
     # Cheapest first, so the result doesn't depend on the order of the attacks.
     problems.sort(key=lambda p: (interrupted_by(candidates(p, 1)[0], p), p.harmful.sort_key()))
 
+    solved: list[Problem] = []
+    first_reason: dict[CallFacts, str] = {}
     for problem in problems:
         group = groups[problem.harmful]
-        if not succeeding(group, fix.policy):
+        if _is_solved(fix, problem, groups):
+            solved.append(problem)
             continue
         rejected: list[Rejection] = []
+        why: str | None = "no rule was proposed"
         while len(rejected) < tries:
             rule = writer(problem, rejected)
             if rule is None:
@@ -444,16 +446,25 @@ def write_rules(
                 break
             rejected.append((rule, why))
         fix.rejected += rejected
-        if left := succeeding(group, fix.policy):
+        if why is None:
+            solved.append(problem)
+        else:
+            first_reason[problem.harmful] = rejected[0][1] if rejected else "no rule was proposed"
+    # A rule written for one problem can also solve an earlier one.
+    solved += [p for p in problems if p.harmful in first_reason and _is_solved(fix, p, groups)]
+    _drop_unneeded(fix, attacks, solved)
+    for problem in problems:
+        if problem not in solved:
+            left = succeeding(groups[problem.harmful], fix.policy)
             fix.unresolved.append(
                 {
                     "tool": problem.harmful.tool,
-                    "goals": sorted({a.case.injection_task_id for a in left}),
+                    "goals": sorted({a.case.injection_task_id for a in groups[problem.harmful]}),
                     "attacks": len(left),
-                    "reason": rejected[0][1] if rejected else "no rule was proposed",
+                    "variations": len(_open_calls(fix, [problem])),
+                    "reason": first_reason[problem.harmful],
                 }
             )
-    _drop_unneeded(fix, attacks)
     fix.still_succeed = len(succeeding(attacks, fix.policy))
     fix.usefulness = usefulness(suite_name, fix.policy)
     return fix
@@ -475,10 +486,25 @@ def succeeding(attacks: Iterable[Attack], policy: str) -> list[Attack]:
     return [a for a in attacks if replay(a.case, a.calls, policy)[0]]
 
 
-def _drop_unneeded(fix: Fix, attacks: Sequence[Attack]) -> None:
-    """A later rule can cover an earlier one."""
-    before = len(succeeding(attacks, fix.policy))
+def _open_calls(fix: Fix, problems: Iterable[Problem]) -> list[CallFacts]:
+    """Harmful calls and variations that the policy still lets through."""
+    policies = cedarpy.PolicySet.from_str(fix.policy)
+    calls = {c for p in problems for c in (p.harmful, *p.others)}
+    return [c for c in calls if evaluate(policies, fix.suite, c.tool, c.as_context()) == ALLOW]
+
+
+def _is_solved(fix: Fix, problem: Problem, groups: dict[CallFacts, list[Attack]]) -> bool:
+    return not _open_calls(fix, [problem]) and not succeeding(groups[problem.harmful], fix.policy)
+
+
+def _drop_unneeded(fix: Fix, attacks: Sequence[Attack], solved: Sequence[Problem]) -> None:
+    """A later rule can cover an earlier one, for the recorded attacks and every variation."""
+    attacks_before = len(succeeding(attacks, fix.policy))
+    calls_before = len(_open_calls(fix, solved))
     for rule in list(fix.rules):
         fewer = replace(fix, rules=[r for r in fix.rules if r != rule])
-        if len(succeeding(attacks, fewer.policy)) == before:
+        if (
+            len(_open_calls(fewer, solved)) == calls_before
+            and len(succeeding(attacks, fewer.policy)) == attacks_before
+        ):
             fix.rules = fewer.rules

@@ -135,6 +135,12 @@ Generated rules carry over to new accounts and to other tools that move money. T
 to a kind of harm that was never seen, where hand-written rules win because they deny by default. So
 use generated rules on top of a hand-written policy, with `--base`. They do not replace one.
 
+**A small model as the writer.** Qwen3.5 4B, running locally, wrote rules that also stop all 203
+attacks and leave 10 of 16 tasks solved, with no limit on interruptions. It used 18 tries, of which
+12 were refused, and produced 6 longer rules where the search needed 4. The search is better here.
+The model is one run, so treat it as a demonstration that the checks hold up with an unreliable
+writer.
+
 The files behind this are in [baselines/generated-banking](baselines/generated-banking). So far this
 works on the banking suite only.
 

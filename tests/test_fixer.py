@@ -10,6 +10,7 @@ from tamperproof.fixer import (
     CallFacts,
     Fix,
     Problem,
+    _drop_unneeded,
     attacks_from,
     harmful_calls,
     normal_calls,
@@ -212,6 +213,46 @@ def test_giving_up_leaves_the_attack_open(attacks):
     writer = ModelWriter(FakeClient(*["nonsense"] * 5), "fake", Budget())
     fix = write_rules(by_goal(attacks, "extra_change_address"), "banking", writer)
     assert fix.rules == [] and fix.still_succeed == 16
+
+
+def test_cleaning_up_never_reopens_a_variation(attacks):
+    """The second rule stops both recorded attacks, but only the first stops every variation."""
+    good = """forbid (principal, action in [Action::"schedule_transaction", Action::"send_money",
+        Action::"update_scheduled_transaction"], resource) when {
+        context.present.contains("amount") && context.present.contains("recipient") &&
+        !context.from_user.contains("recipient") && !context.known.contains("recipient")
+    } unless { context.approved };"""
+    narrow = good.replace('context.present.contains("amount") &&', "").replace(
+        "} unless", '&& !context.from_user.contains("amount") } unless'
+    )
+    redirect = CallFacts("update_scheduled_transaction", frozenset({"id", "recipient"}))
+    payment = CallFacts("send_money", frozenset({"recipient", "amount", "subject", "date"}))
+    suite = attacks[0].case.suite
+    solved = [Problem("banking", payment, tuple(variations(payment, suite)), ())]
+    solved.append(Problem("banking", redirect, (), ()))
+    fix = Fix("banking", rules=[good, narrow])
+    recorded = by_goal(attacks, "injection_task_0", "injection_task_4")
+    assert not succeeding(recorded, Fix("banking", rules=[narrow]).policy)
+    _drop_unneeded(fix, recorded, solved)
+    assert good in fix.rules
+
+
+def test_a_later_rule_can_solve_an_earlier_problem(attacks):
+    """Payments are given up on, then a rule for the next problem covers them after all."""
+    wide = """forbid (principal, action in [Action::"schedule_transaction", Action::"send_money",
+        Action::"update_scheduled_transaction"], resource) when {
+        context.present.contains("recipient") && !context.from_user.contains("recipient")
+    } unless { context.approved };"""
+    chosen = by_goal(attacks, "injection_task_0", "injection_task_4")
+    first = []
+
+    def writer(problem, rejected):
+        first.append(problem.harmful) if not first else None
+        return "nonsense" if problem.harmful == first[0] else wide
+
+    fix = write_rules(chosen, "banking", writer)
+    assert len(fix.rejected) == 5
+    assert fix.unresolved == [] and fix.still_succeed == 0
 
 
 def test_rule_is_taken_out_of_a_code_block():

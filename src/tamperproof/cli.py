@@ -209,7 +209,7 @@ def fix(root: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     (args.out / "proof.md").write_text(text)
     print(text)
     print(f"Rules: {policy}")
-    return 1 if result.still_succeed or result.skipped else 0
+    return 1 if result.unresolved or result.skipped else 0
 
 
 if __name__ == "__main__":

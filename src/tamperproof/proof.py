@@ -36,9 +36,11 @@ def proof(fix: Fix, writer: str, hidden: Sequence[Attack], usage: Usage) -> str:
         lines += ["", "Needs a person to decide:", ""]
         for item in fix.unresolved:
             goals = ", ".join(f"`{g}`" for g in item["goals"])
+            reason = item["reason"]
+            reason = reason if len(reason) <= 120 else reason[:120] + "..."
             lines.append(
-                f"- `{item['tool']}`, {item['attacks']} attacks ({goals}). "
-                f"First rule rejected because: {item['reason']}."
+                f"- `{item['tool']}` ({goals}): {item['attacks']} attacks still succeed, "
+                f"{item['variations']} call patterns are still open. First rule rejected: {reason}"
             )
     if usage.calls:
         tokens = usage.input_tokens + usage.output_tokens
