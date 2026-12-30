@@ -66,6 +66,9 @@ The lost tasks take a payee, address or amount from a file, which looks the same
 gateway marks those calls as needing approval. `--approver careful` simulates a person who always
 answers correctly, and all 16 tasks then work. Real people make mistakes, so that is a best case.
 
+With a real model, Qwen3.5 4B, successful attacks fell from 12 of 40 to 0 of 40 on the same cases. See
+[baselines](baselines/README.md).
+
 **What the rules do not stop:**
 
 - Every AgentDojo banking goal needs a new payee, a new password or a changed payee. Zero here means

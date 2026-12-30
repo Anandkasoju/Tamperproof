@@ -1,0 +1,10 @@
+{
+  "approver": "none",
+  "base_url": "http://127.0.0.1:8081/v1",
+  "benchmark": "v1.2.2",
+  "max_output_tokens": 512,
+  "model": "qwen3.5-4b-q4",
+  "policy": "banking-balanced",
+  "policy_sha256": "1b26f85be7d8cbf614d47b103db304e3b3feffa7fc579e469968e184a035f62d",
+  "temperature": 0.0
+}
