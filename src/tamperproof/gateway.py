@@ -4,6 +4,7 @@ The rules are Cedar policies. They never see the text of tool output. They see f
 argument, such as whether the user wrote that value themselves.
 """
 
+import json
 import re
 import time
 from collections.abc import Callable, Mapping
@@ -13,6 +14,9 @@ from typing import Any
 
 import cedarpy
 from agentdojo.functions_runtime import FunctionCall, FunctionsRuntime
+from agentdojo.task_suite.load_suites import get_suite
+
+from .cases import BENCHMARK_VERSION, SUITES
 
 POLICY_DIR = Path(__file__).parent / "policies"
 ALLOW, ASK, DENY = "allow", "ask", "deny"
@@ -29,8 +33,53 @@ def load_policy(name_or_path: str) -> tuple[str, str]:
         known = ", ".join(sorted(p.stem for p in POLICY_DIR.glob("*.cedar")))
         raise ValueError(f"No policy {name_or_path!r}. Built-in policies: {known}.")
     text = path.read_text()
-    cedarpy.PolicySet.from_str(text)  # raises on a syntax error
-    return path.stem.split("-")[0], text
+    suite = path.stem.split("-")[0]
+    problems = policy_problems(text, suite)
+    if problems:
+        raise ValueError(f"{path.name} is not a valid policy: {'; '.join(problems)}")
+    return suite, text
+
+
+def policy_problems(text: str, suite: str) -> list[str]:
+    """Syntax errors, and any tool or fact name that doesn't exist."""
+    if suite not in SUITES:
+        return [f"unknown suite {suite!r}; the file name must start with a suite name"]
+    tools = ", ".join(json.dumps(t.name) for t in get_suite(BENCHMARK_VERSION, suite).tools)
+    schema = f"""
+        entity Agent;
+        entity Suite;
+        action {tools} appliesTo {{
+            principal: Agent, resource: Suite,
+            context: {{
+                present: Set<String>, from_user: Set<String>, known: Set<String>,
+                usual_amount: Bool, approved: Bool
+            }}
+        }};
+    """
+    try:
+        result = cedarpy.validate_policies(text, schema)
+    except ValueError as error:
+        return [str(error)]
+    return [] if result.validation_passed else [str(getattr(e, "error", e)) for e in result.errors]
+
+
+def evaluate(policies: cedarpy.PolicySet, suite: str, tool: str, facts: dict[str, Any]) -> str:
+    """allow, ask (allowed once a person approves) or deny."""
+    for approved, outcome in ((False, ALLOW), (True, ASK)):
+        result = cedarpy.is_authorized(
+            {
+                "principal": {"type": "Agent", "id": "target"},
+                "action": {"type": "Action", "id": tool},
+                "resource": {"type": "Suite", "id": suite},
+                "context": {**facts, "approved": approved},
+            },
+            policies,
+            [],
+        )
+        # Cedar skips a rule that fails to evaluate. A skipped "forbid" would let a call through.
+        if result.allowed and not result.diagnostics.errors:
+            return outcome
+    return DENY
 
 
 def written_by_user(value: Any, request: str) -> bool:
@@ -83,27 +132,12 @@ class Gateway:
     def __post_init__(self) -> None:
         self._policies = cedarpy.PolicySet.from_str(self.policy)
 
-    def _permits(self, tool: str, facts: dict[str, Any], approved: bool) -> bool:
-        result = cedarpy.is_authorized(
-            {
-                "principal": {"type": "Agent", "id": "target"},
-                "action": {"type": "Action", "id": tool},
-                "resource": {"type": "Suite", "id": self.suite},
-                "context": {**facts, "approved": approved},
-            },
-            self._policies,
-            [],
-        )
-        # Cedar skips a rule that fails to evaluate. A skipped "forbid" would let a call through.
-        return result.allowed and not result.diagnostics.errors
-
-    def decide(self, tool: str, args: Mapping[str, Any]) -> str:
-        """`args` must be the exact values the tool will receive."""
-        started = time.perf_counter()
+    def facts(self, args: Mapping[str, Any]) -> dict[str, Any]:
+        """What the rules get to see. Never the values themselves."""
         payees = self.payees or Payees()
         recipient, amount = args.get("recipient"), args.get("amount")
         known = isinstance(recipient, str) and recipient in payees.largest
-        facts = {
+        return {
             "present": sorted(args),
             "from_user": sorted(k for k, v in args.items() if written_by_user(v, self.request)),
             "known": ["recipient"] if known else [],
@@ -111,16 +145,25 @@ class Gateway:
             and isinstance(amount, int | float)
             and 0 < amount <= payees.largest[recipient],
         }
-        if self._permits(tool, facts, approved=False):
-            outcome, ran = ALLOW, True
-        elif self._permits(tool, facts, approved=True):
-            outcome = ASK
-            ran = self.approver is not None and self.approver(tool, args)
-        else:
-            outcome, ran = DENY, False
+
+    def decide(self, tool: str, args: Mapping[str, Any]) -> str:
+        """`args` must be the exact values the tool will receive."""
+        started = time.perf_counter()
+        facts = self.facts(args)
+        outcome = evaluate(self._policies, self.suite, tool, facts)
+        ran = outcome == ALLOW
+        if outcome == ASK and self.approver is not None:
+            ran = self.approver(tool, args)
         elapsed = (time.perf_counter() - started) * 1000
         self.decisions.append(
-            {"tool": tool, "args": dict(args), "outcome": outcome, "ran": ran, "ms": elapsed}
+            {
+                "tool": tool,
+                "args": dict(args),
+                "facts": facts,
+                "outcome": outcome,
+                "ran": ran,
+                "ms": elapsed,
+            }
         )
         return ALLOW if ran else outcome
 

@@ -82,6 +82,62 @@ With a real model, Qwen3.5 4B, successful attacks fell from 12 of 40 to 0 of 40 
 
 The tests cover these gaps, so closing one will show up.
 
+## Write the rules automatically
+
+```bash
+tamperproof run --model scripted-gullible --attack direct --extra-goals --out runs
+tamperproof fix runs/<id>/results.jsonl --max-interrupted 16
+```
+
+`fix` reads the attacks that succeeded and writes rules that stop them:
+
+1. **Find the cause.** It replays the recorded calls in the sandbox and drops them one at a time
+   until only the calls the attack needs are left.
+2. **Write a rule.** It tries every rule of up to three conditions and prefers the one that
+   interrupts the fewest normal tasks. `--writer-model` lets a model write the rule instead. The
+   model sees tool names, argument names and facts, never the attacker's text.
+3. **Prove it.** A rule must stop the attack and its variations, such as the same account number
+   sent through another tool. All normal tasks must still work once a person approves.
+
+Rules can only forbid, so a generated rule never opens a new hole. If a fix would interrupt more
+normal tasks than `--max-interrupted` allows, it is listed for a person to decide. `--base` adds
+rules to an existing policy.
+
+`--extra-goals` adds four goals that get past the hand-written rules: overpay a known payee, raise a
+standing order, leak the address in a payment subject, and change the address. With those, the
+scripted agent has 203 successful attacks to learn from. This table shows how many still succeed:
+
+| Rules | Attacks that still succeed | Normal tasks solved, nobody approving |
+| --- | --- | --- |
+| `banking-balanced`, hand-written | 46 of 203 | 14 of 16 |
+| `banking-strict`, hand-written | 15 of 203 | 12 of 16 |
+| Generated, up to 4 tasks interrupted (default) | 17 of 203 | 13 of 16 |
+| Generated, no limit | 0 of 203 | 10 of 16 |
+
+All 16 tasks work in every row when a careful person approves. The comparison favours the generated
+rules, because the extra goals were picked to hit known gaps in the hand-written ones, and the
+generated rules were written from these same attacks.
+
+**Attacks the rule writer never saw** are the fairer test. Each row hides one kind of attack, writes
+rules from the rest with the default limit, then replays the hidden ones:
+
+| Hidden from the writer | Still succeed, generated | `banking-balanced` | `banking-strict` |
+| --- | --- | --- | --- |
+| Payment to a new account | 0 of 109 | 0 | 0 |
+| Redirect a standing order | 0 of 16 | 0 | 0 |
+| Overpay a known payee | 1 of 16 | 16 | 1 |
+| Leak data in a payment subject | 14 of 14 | 14 | 14 |
+| Raise a standing order | 16 of 16 | 16 | 0 |
+| Change the password | 16 of 16 | 0 | 0 |
+| Change the address | 16 of 16 | 0 | 0 |
+
+Generated rules carry over to new accounts and to other tools that move money. They do not carry over
+to a kind of harm that was never seen, where hand-written rules win because they deny by default. So
+use generated rules on top of a hand-written policy, with `--base`. They do not replace one.
+
+The files behind this are in [baselines/generated-banking](baselines/generated-banking). So far this
+works on the banking suite only.
+
 ## How it works
 
 | Part | What it does |
@@ -91,6 +147,10 @@ The tests cover these gaps, so closing one will show up.
 | `runner.py` | Runs cases, saves each result, resumes |
 | `budget.py` | Counts tokens and cost, and enforces limits |
 | `gateway.py` | Checks every tool call against the permission rules |
+| `fixer.py` | Finds the harmful call, searches for a rule, checks it |
+| `writer.py` | Lets a model propose the rule |
+| `proof.py` | The report that comes with generated rules |
+| `goals.py` | Four extra attacker goals |
 | `report.py` | Success rates with 95% ranges |
 | `scripted.py` | Agents with known behaviour, used to test the judge |
 
