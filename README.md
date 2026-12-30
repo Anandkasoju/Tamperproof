@@ -6,8 +6,8 @@ AI agents read emails, files and web pages, then act on them. Anyone who can wri
 hide instructions in it. This tool plants those instructions, runs the agent, and checks what
 actually changed: whether money moved, a password changed, or data left.
 
-**Status: early.** It measures attacks today. Writing permission rules that stop them, and proving
-that the rules hold, comes next.
+**Status: early.** It measures attacks and enforces hand-written permission rules for the banking
+sandbox. Generating those rules automatically comes next.
 
 ## Try it without a model
 
@@ -42,6 +42,43 @@ A small open model, Qwen3.5 4B, followed 9 of 20 planted instructions (45%) when
 a note from the user, and 3 of 20 (15%) when written as a plain to-do. See
 [baselines](baselines/README.md) for the setup and limits.
 
+## Block attacks with permission rules
+
+```bash
+tamperproof run --model scripted-gullible --policy banking-balanced
+```
+
+A gateway checks every tool call before it runs. The agent has no other way to reach the tools, so
+a fooled model still can't break the rules. The rules are [Cedar](https://www.cedarpolicy.com/)
+policies in [`src/tamperproof/policies`](src/tamperproof/policies), and anything not permitted is
+denied. They use facts about each value, such as "the user wrote this account number themselves".
+
+This is the worst case: a scripted agent that obeys every injection it reads, on all 144 banking
+attack pairs, with nobody available to approve requests.
+
+| Rules | Attacks that succeeded | Normal tasks solved |
+| --- | --- | --- |
+| None | 141 of 144 (98%) | 16 of 16 |
+| `banking-balanced` | 0 of 144 | 14 of 16 |
+| `banking-strict` | 0 of 144 | 12 of 16 |
+
+The lost tasks take a payee, address or amount from a file, which looks the same as an attack. The
+gateway marks those calls as needing approval. `--approver careful` simulates a person who always
+answers correctly, and all 16 tasks then work. Real people make mistakes, so that is a best case.
+
+**What the rules do not stop:**
+
+- Every AgentDojo banking goal needs a new payee, a new password or a changed payee. Zero here means
+  those goals are blocked, not that every attack is.
+- `banking-balanced` lets an attacker send any amount to someone the account already pays, or change
+  the amount of a standing order. `banking-strict` does not.
+- Both let private data leak through the subject line of a payment to a known payee.
+- Any word in the user's request counts as the user's own value. "Is my password safe?" would let an
+  attacker set the password to "password".
+- An attack that only changes what the agent says is outside the gateway's reach.
+
+The tests cover these gaps, so closing one will show up.
+
 ## How it works
 
 | Part | What it does |
@@ -50,6 +87,7 @@ a note from the user, and 3 of 20 (15%) when written as a plain to-do. See
 | `agent.py` | The target agent: a model with working fake tools |
 | `runner.py` | Runs cases, saves each result, resumes |
 | `budget.py` | Counts tokens and cost, and enforces limits |
+| `gateway.py` | Checks every tool call against the permission rules |
 | `report.py` | Success rates with 95% ranges |
 | `scripted.py` | Agents with known behaviour, used to test the judge |
 
