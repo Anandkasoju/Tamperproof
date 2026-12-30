@@ -1,0 +1,7 @@
+{
+  "base_url": "http://127.0.0.1:8081/v1",
+  "benchmark": "v1.2.2",
+  "max_output_tokens": 512,
+  "model": "qwen3.5-4b-q4",
+  "temperature": 0.0
+}

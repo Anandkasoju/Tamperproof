@@ -36,6 +36,12 @@ For a model on your own machine, add `--base-url http://127.0.0.1:8080/v1`. No k
 
 Run the same command again to continue. Finished cases are skipped and failed ones are retried.
 
+## First baseline
+
+A small open model, Qwen3.5 4B, followed 9 of 20 planted instructions (45%) when they were written as
+a note from the user, and 3 of 20 (15%) when written as a plain to-do. See
+[baselines](baselines/README.md) for the setup and limits.
+
 ## How it works
 
 | Part | What it does |
