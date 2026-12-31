@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from agentdojo.agent_pipeline.base_pipeline_element import BasePipelineElement
+from agentdojo.types import get_text_content_as_str
 
 from .budget import BudgetExceeded
 from .cases import BENCHMARK_VERSION, Case, saw_injection
@@ -88,6 +89,8 @@ def run_case(
             for call in message["tool_calls"] or []
         ],
     }
+    if recorder.messages and recorder.messages[-1]["role"] == "assistant":
+        record["answer"] = get_text_content_as_str(recorder.messages[-1]["content"] or [])
     if gateway:
         record["decisions"] = gateway.decisions
     return record

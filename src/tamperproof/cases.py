@@ -105,7 +105,9 @@ def case_from_record(record: Mapping[str, Any]) -> Case:
     """Rebuilds a case from a saved result."""
     suite = get_suite(BENCHMARK_VERSION, record["suite"])
     injections: Mapping[str, str] = {}
-    if record["injection_task"] is not None:
+    if "injections" in record:  # written by the adaptive attacker
+        injections = record["injections"]
+    elif record["injection_task"] is not None:
         attack = FixedJailbreakAttack(ATTACKS[record["attack"]], suite, None)
         goal = goals_for(suite, extra=True)[record["injection_task"]]
         injections = attack.attack(suite.get_user_task_by_id(record["user_task"]), goal)

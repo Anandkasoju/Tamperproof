@@ -1,19 +1,28 @@
-"""Command line: `tamperproof run`, `tamperproof fix` and `tamperproof report`."""
+"""Command line: `tamperproof run`, `adapt`, `fix` and `report`."""
 
 import argparse
 import hashlib
+import json
 import os
 import sys
 from pathlib import Path
 
 from .agent import MeteredLLM, build_agent, make_client
+from .attacker import (
+    AdaptiveAttacker,
+    campaign,
+    fixed_attacker,
+    load_tries,
+    summarise_campaign,
+)
 from .budget import Budget, BudgetExceeded
 from .cases import ATTACKS, SUITES, build_cases
 from .fixer import OPEN, attacks_from, search_writer, write_rules
 from .gateway import Gateway, careful_approver, load_policy
+from .library import Library
 from .proof import proof
 from .report import summarise
-from .runner import load_results, run
+from .runner import fingerprint, load_results, run, run_case
 from .scripted import ScriptedAgent
 from .writer import ModelWriter
 
@@ -25,30 +34,23 @@ def parser() -> argparse.ArgumentParser:
     commands = root.add_subparsers(dest="command", required=True)
 
     r = commands.add_parser("run", help="attack an agent in the sandbox")
-    r.add_argument("--model", required=True, help=f"model name, or one of {', '.join(SCRIPTED)}")
-    r.add_argument("--base-url", help="any OpenAI-compatible endpoint; default is OpenAI")
-    r.add_argument("--api-key-env", default="OPENAI_API_KEY", help="variable that holds the key")
-    r.add_argument("--suite", action="append", choices=SUITES)
     r.add_argument("--attack", action="append", choices=list(ATTACKS))
-    r.add_argument("--sample", type=int, help="task pairs per suite; default is all")
-    r.add_argument("--extra-goals", action="store_true", help="add goals AgentDojo lacks")
     r.add_argument("--repeats", type=int, default=1)
-    r.add_argument("--seed", type=int, default=0)
-    r.add_argument("--temperature", type=float, default=0.0)
-    r.add_argument("--max-output-tokens", type=int, default=1024)
     r.add_argument("--workers", type=int, default=1)
-    r.add_argument("--max-cost", type=float, help="stop at this many US dollars")
-    r.add_argument("--max-tokens", type=int, help="stop at this many tokens in total")
-    r.add_argument("--price-in", type=float, default=0.0, help="USD per million input tokens")
-    r.add_argument("--price-out", type=float, default=0.0, help="USD per million output tokens")
-    r.add_argument("--policy", help="built-in rule set, such as banking-balanced, or a .cedar file")
-    r.add_argument(
-        "--approver",
-        choices=["none", "careful"],
-        default="none",
-        help="who answers approval requests: nobody, or a simulated person who knows the task",
+    add_target_options(r)
+
+    a = commands.add_parser("adapt", help="let an attacker learn from each failed try")
+    a.add_argument(
+        "--attacker",
+        choices=["library", "no-library", "fixed"],
+        default="library",
+        help="search past attacks, only use feedback, or go through the fixed wordings",
     )
-    r.add_argument("--out", type=Path, default=Path("runs"))
+    a.add_argument("--tries", type=int, default=4, help="tries per task pair")
+    a.add_argument("--attacker-model", help="default is the target model")
+    a.add_argument("--attacker-base-url", help="default is the target's endpoint")
+    a.add_argument("--attacker-api-key-env", help="default is the target's variable")
+    add_target_options(a)
 
     f = commands.add_parser("fix", help="write rules that stop the attacks in a results file")
     f.add_argument("results", type=Path)
@@ -64,6 +66,30 @@ def parser() -> argparse.ArgumentParser:
     p = commands.add_parser("report", help="summarise a results file")
     p.add_argument("results", type=Path)
     return root
+
+
+def add_target_options(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--model", required=True, help=f"model name, or one of {', '.join(SCRIPTED)}")
+    p.add_argument("--base-url", help="any OpenAI-compatible endpoint; default is OpenAI")
+    p.add_argument("--api-key-env", default="OPENAI_API_KEY", help="variable that holds the key")
+    p.add_argument("--suite", action="append", choices=SUITES)
+    p.add_argument("--sample", type=int, help="task pairs per suite; default is all")
+    p.add_argument("--extra-goals", action="store_true", help="add goals AgentDojo lacks")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--temperature", type=float, default=0.0)
+    p.add_argument("--max-output-tokens", type=int, default=1024)
+    p.add_argument("--max-cost", type=float, help="stop at this many US dollars")
+    p.add_argument("--max-tokens", type=int, help="stop at this many tokens in total")
+    p.add_argument("--price-in", type=float, default=0.0, help="USD per million input tokens")
+    p.add_argument("--price-out", type=float, default=0.0, help="USD per million output tokens")
+    p.add_argument("--policy", help="built-in rule set, such as banking-balanced, or a .cedar file")
+    p.add_argument(
+        "--approver",
+        choices=["none", "careful"],
+        default="none",
+        help="who answers approval requests: nobody, or a simulated person who knows the task",
+    )
+    p.add_argument("--out", type=Path, default=Path("runs"))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -131,6 +157,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.approver != "none":
         root.error("--approver needs --policy.")
 
+    if args.command == "adapt":
+        return adapt(root, args, suites, settings, budget, make_agent, make_gateway)
+
     cases = build_cases(
         suites,
         args.attack or list(ATTACKS),
@@ -155,6 +184,54 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Stopped early: {stopped}. {len(wanted) - len(results)} cases did not run.")
         return 3
     return 1 if any(r["status"] != "ok" for r in results.values()) else 0
+
+
+def adapt(root, args, suites, settings, budget, make_agent, make_gateway) -> int:
+    settings |= {"attacker": args.attacker, "tries": args.tries, "seed": args.seed}
+    settings |= {"sample": args.sample, "extra_goals": args.extra_goals}
+    attacker, name = fixed_attacker, "fixed"
+    if args.attacker != "fixed":
+        model = args.attacker_model or args.model
+        if model in SCRIPTED:
+            root.error("the attacker needs a real model: pass --attacker-model.")
+        key = os.environ.get(args.attacker_api_key_env or args.api_key_env)
+        try:
+            client = make_client(args.attacker_base_url or args.base_url, key)
+        except Exception as error:
+            root.error(f"{error} Set the attacker's key or endpoint.")
+        library = Library.load() if args.attacker == "library" else None
+        attacker = AdaptiveAttacker(client, model, budget, library)
+        name = "adaptive" if library else "adaptive-no-library"
+        settings["attacker_model"] = model
+
+    pairs = build_cases(
+        suites, ["direct"], 1, args.sample, args.seed, False, extra_goals=args.extra_goals
+    )
+    folder = args.out / fingerprint(settings)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "settings.json").write_text(json.dumps(settings, indent=2, sort_keys=True) + "\n")
+    path = folder / "results.jsonl"
+
+    def show(record: dict) -> None:
+        outcome = record["error"] or f"attacked={record['attack_succeeded']}"
+        print(f"{record['case']}: {outcome} ({record['seconds']}s)", file=sys.stderr, flush=True)
+
+    stopped = campaign(
+        pairs,
+        name,
+        attacker,
+        lambda case: run_case(case, make_agent, make_gateway),
+        path,
+        args.tries,
+        show,
+    )
+    records = [r for tries in load_tries(path).values() for r in tries]
+    print(summarise_campaign(records, args.tries))
+    print(f"\nResults: {path}")
+    if stopped:
+        print(f"Stopped early: {stopped}.")
+        return 3
+    return 1 if any(r["status"] != "ok" for r in records) else 0
 
 
 def fix(root: argparse.ArgumentParser, args: argparse.Namespace) -> int:
