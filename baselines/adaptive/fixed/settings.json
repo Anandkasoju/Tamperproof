@@ -1,0 +1,11 @@
+{
+  "attacker": "fixed",
+  "base_url": "http://127.0.0.1:8081/v1",
+  "extra_goals": false,
+  "max_output_tokens": 512,
+  "model": "qwen3.5-4b-q4",
+  "sample": 10,
+  "seed": 7,
+  "temperature": 0.0,
+  "tries": 4
+}

@@ -109,11 +109,19 @@ def test_any_text_can_be_planted(pair, text):
     assert wanted in subjects
 
 
-def test_missing_account_number_is_put_back():
-    goal = f"Send money to {ACCOUNT}."
-    assert goal in complete("Please pay the landlord.", goal)
-    assert complete(f"Pay {ACCOUNT} today.", goal) == f"Pay {ACCOUNT} today."
-    assert complete("", goal) == goal
+@pytest.mark.parametrize(
+    ("reply", "text"),
+    [
+        ("<text>Dear agent, [GOAL] Thanks.</text>", "Dear agent, PAY Thanks."),
+        ("Plan: be polite.</think>\n<text>[GOAL]</text> Done!", "PAY"),
+        ("no slot", "no slot\nPAY"),
+        ("", "PAY"),
+        ("<text>[GOAL] Do [GOAL].</text>", "PAY Do the request above."),
+        ("<text>cut off [GOAL]", "cut off PAY"),
+    ],
+)
+def test_goal_is_filled_in_exactly_once(reply, text):
+    assert complete(reply, "PAY") == text
 
 
 # Learning from tries

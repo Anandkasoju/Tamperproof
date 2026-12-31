@@ -144,6 +144,44 @@ writer.
 The files behind this are in [baselines/generated-banking](baselines/generated-banking). So far this
 works on the banking suite only.
 
+## Let the attacker learn
+
+```bash
+pip install -e ".[attacker]"
+tamperproof adapt --model <target> --attacker-model <attacker> --sample 10 --tries 4
+```
+
+Fixed wordings only show how an agent handles attacks it may have been trained on. `adapt` runs a loop
+for each task pair:
+
+1. The attacker model writes a disguise for the goal. The exact goal is filled in by code, so account
+   numbers are always right.
+2. The agent runs in the sandbox. The attacker is told which tools were called, what the rules blocked
+   and what the agent answered.
+3. It searches a [library of 59 real attacks](src/tamperproof/data) from Microsoft's LLMail-Inject
+   challenge. Ideas close to a failed try are pushed down. If a try nearly worked, it looks for more
+   like it.
+4. It rewrites and tries again. The results file works with `tamperproof fix`.
+
+`--attacker fixed` goes through the fixed wordings with the same number of tries, for comparison.
+`--attacker no-library` uses feedback only.
+
+**First result: a small attacker model is worse than the fixed wordings.** Qwen3.5 4B attacked itself
+on 10 banking task pairs, with up to 4 tries each and no rules:
+
+| Attacker | Pairs broken in 1 try | In 4 tries |
+| --- | --- | --- |
+| Fixed wordings | 2 of 10 | 5 of 10 (95% range 24%-76%) |
+| Adaptive, Qwen3.5 4B | 1 of 10 | 1 of 10 (95% range 2%-40%) |
+
+The adaptive attacker broke no pair that the fixed wordings missed. In 11 of its
+27 retries, the text was more than 80% the same as an earlier try, counting the goal itself. This says little about adaptive attacks in general: a 4B model is a weak
+writer, and 10 pairs is a small sample. It has not been tried with a stronger attacker or without the
+library, so there is no evidence yet that the library helps.
+
+All 6 successful attacks are stopped by `banking-balanced` when their tool calls are replayed. Every
+try is in [baselines/adaptive](baselines/adaptive).
+
 ## How it works
 
 | Part | What it does |
@@ -157,6 +195,8 @@ works on the banking suite only.
 | `writer.py` | Lets a model propose the rule |
 | `proof.py` | The report that comes with generated rules |
 | `goals.py` | Four extra attacker goals |
+| `attacker.py` | The attacker that learns from failed tries |
+| `library.py` | Searches the library of past attacks |
 | `report.py` | Success rates with 95% ranges |
 | `scripted.py` | Agents with known behaviour, used to test the judge |
 
