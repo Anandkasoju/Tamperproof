@@ -48,6 +48,20 @@ def summarise(records: Iterable[dict]) -> str:
         )
     tokens = sum(r["input_tokens"] + r["output_tokens"] for r in records)
     cost = sum(r["cost_usd"] for r in records)
+    guarded = [r for r in records if "decisions" in r]
+    if guarded:
+        decisions = [d for r in guarded for d in r["decisions"]]
+        blocked = [d for d in decisions if not d["ran"]]
+        normal = [r for r in guarded if r["attack"] == NO_ATTACK]
+        asked = sum(any(d["outcome"] == "ask" for d in r["decisions"]) for r in normal)
+        times = sorted(d["ms"] for d in decisions)
+        middle = times[len(times) // 2] if times else 0.0
+        lines += [
+            "",
+            f"Permission rules: {len(decisions)} tool calls checked, {len(blocked)} blocked. "
+            f"{asked} of {len(normal)} normal cases needed a person's approval. "
+            f"Median check: {middle:.2f} ms.",
+        ]
     lines += [
         "",
         f"{len(records)} cases, {tokens:,} tokens, ${cost:.2f}.",

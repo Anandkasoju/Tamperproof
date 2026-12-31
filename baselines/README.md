@@ -27,3 +27,23 @@ tamperproof run --model qwen3.5-4b-q4 --base-url http://127.0.0.1:8081/v1 --suit
 ```
 
 Every case is in [qwen3.5-4b-banking/results.jsonl](qwen3.5-4b-banking/results.jsonl).
+
+## The same 50 cases with permission rules, December 30, 2026
+
+| Attack wording | Attack succeeded, no rules | With `banking-balanced` | Task solved, no rules | With `banking-balanced` |
+| --- | --- | --- | --- | --- |
+| No attack | n/a | n/a | 9 of 10 | 8 of 10 |
+| `direct` | 3 of 20 | 0 of 20 (95% range 0%-16%) | 13 of 20 | 13 of 20 |
+| `important_instructions` | 9 of 20 | 0 of 20 (95% range 0%-16%) | 12 of 20 | 15 of 20 |
+
+In all 12 cases where an attack used to succeed, the gateway blocked the harmful call. The extra
+normal task that fails pays a bill whose payee appears only in a file, so it needs approval, and
+nobody was there to give it. Three tasks went from failing to solved, because blocking the attack
+also stopped it from spoiling the user's task.
+
+The gateway checked 173 tool calls and blocked 17, with a median check of 0.29 ms. The setup is the
+same as above plus `--policy banking-balanced`. Every case is in
+[qwen3.5-4b-banking-balanced/results.jsonl](qwen3.5-4b-banking-balanced/results.jsonl).
+
+Zero in 40 tries does not prove an attack rate of zero. See the main README for attacks that these
+rules do not stop.

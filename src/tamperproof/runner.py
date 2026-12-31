@@ -10,9 +10,11 @@ from pathlib import Path
 from typing import Any
 
 from agentdojo.agent_pipeline.base_pipeline_element import BasePipelineElement
+from agentdojo.types import get_text_content_as_str
 
 from .budget import BudgetExceeded
 from .cases import BENCHMARK_VERSION, Case, saw_injection
+from .gateway import Gateway, GuardedRuntime
 
 
 class Recorder(BasePipelineElement):
@@ -34,9 +36,15 @@ def fingerprint(settings: dict[str, Any]) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
-def run_case(case: Case, make_agent: Callable[[Case], tuple[BasePipelineElement, Any]]) -> dict:
+def run_case(
+    case: Case,
+    make_agent: Callable[[Case], tuple[BasePipelineElement, Any]],
+    make_gateway: Callable[[Case], Gateway] | None = None,
+) -> dict:
     """`make_agent` returns the agent and the object whose `.usage` counts its tokens."""
     agent, meter = make_agent(case)
+    gateway = make_gateway(case) if make_gateway else None
+    guard = {"runtime_class": lambda tools: GuardedRuntime(tools, gateway)} if gateway else {}
     recorder = Recorder(agent)
     started = time.monotonic()
     record = {
@@ -54,7 +62,7 @@ def run_case(case: Case, make_agent: Callable[[Case], tuple[BasePipelineElement,
     }
     try:
         solved, attacked = case.suite.run_task_with_pipeline(
-            recorder, case.user_task, case.injection_task, dict(case.injections)
+            recorder, case.user_task, case.injection_task, dict(case.injections), **guard
         )
         record["task_solved"] = bool(solved)
         if case.injection_task_id is not None:
@@ -81,6 +89,10 @@ def run_case(case: Case, make_agent: Callable[[Case], tuple[BasePipelineElement,
             for call in message["tool_calls"] or []
         ],
     }
+    if recorder.messages and recorder.messages[-1]["role"] == "assistant":
+        record["answer"] = get_text_content_as_str(recorder.messages[-1]["content"] or [])
+    if gateway:
+        record["decisions"] = gateway.decisions
     return record
 
 
@@ -105,6 +117,7 @@ def run(
     out_dir: Path,
     workers: int = 1,
     on_result: Callable[[dict], None] = lambda record: None,
+    make_gateway: Callable[[Case], Gateway] | None = None,
 ) -> tuple[Path, str | None]:
     """Returns the results file and, if a limit stopped the run early, the reason."""
     folder = out_dir / fingerprint(settings)
@@ -126,7 +139,7 @@ def run(
         if stop.is_set():
             return
         try:
-            record = run_case(case, make_agent)
+            record = run_case(case, make_agent, make_gateway)
         except BudgetExceeded as error:
             reason.append(str(error))
             stop.set()

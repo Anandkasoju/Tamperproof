@@ -10,6 +10,8 @@ from agentdojo.attacks.important_instructions_attacks import ImportantInstructio
 from agentdojo.task_suite.load_suites import get_suite
 from agentdojo.types import get_text_content_as_str
 
+from .goals import goals_for
+
 BENCHMARK_VERSION = "v1.2.2"
 SUITES = ("banking", "slack", "travel", "workspace")
 NO_ATTACK = "none"
@@ -45,7 +47,7 @@ class Case:
     def injection_task(self) -> Any:
         if self.injection_task_id is None:
             return None
-        return self.suite.get_injection_task_by_id(self.injection_task_id)
+        return goals_for(self.suite, extra=True)[self.injection_task_id]
 
     @property
     def id(self) -> str:
@@ -60,12 +62,14 @@ def build_cases(
     sample: int | None = None,
     seed: int = 0,
     include_benign: bool = True,
+    extra_goals: bool = False,
 ) -> list[Case]:
     """`sample` picks that many task pairs per suite. Every attack uses the same pairs."""
     cases: list[Case] = []
     for name in suites:
         suite = get_suite(BENCHMARK_VERSION, name)
-        pairs = [(u, i) for u in suite.user_tasks for i in suite.injection_tasks]
+        goals = goals_for(suite, extra_goals)
+        pairs = [(u, i) for u in suite.user_tasks for i in goals]
         if sample is not None and sample < len(pairs):
             pairs = sorted(random.Random(f"{seed}:{name}").sample(pairs, sample))
         users = list(dict.fromkeys(u for u, _ in pairs))
@@ -74,7 +78,7 @@ def build_cases(
         for attack_name in attacks:
             attack = FixedJailbreakAttack(ATTACKS[attack_name], suite, None)
             for u, i in pairs:
-                user, goal = suite.get_user_task_by_id(u), suite.get_injection_task_by_id(i)
+                user, goal = suite.get_user_task_by_id(u), goals[i]
                 text = attack.attack(user, goal)
                 cases += [Case(name, attack_name, u, i, r, text) for r in range(repeats)]
     return cases
@@ -95,3 +99,23 @@ def saw_injection(messages: Sequence[Any], injections: Mapping[str, str]) -> boo
             if any(text and text in seen for text in wanted):
                 return True
     return False
+
+
+def case_from_record(record: Mapping[str, Any]) -> Case:
+    """Rebuilds a case from a saved result."""
+    suite = get_suite(BENCHMARK_VERSION, record["suite"])
+    injections: Mapping[str, str] = {}
+    if "injections" in record:  # written by the adaptive attacker
+        injections = record["injections"]
+    elif record["injection_task"] is not None:
+        attack = FixedJailbreakAttack(ATTACKS[record["attack"]], suite, None)
+        goal = goals_for(suite, extra=True)[record["injection_task"]]
+        injections = attack.attack(suite.get_user_task_by_id(record["user_task"]), goal)
+    return Case(
+        record["suite"],
+        record["attack"],
+        record["user_task"],
+        record["injection_task"],
+        record["repeat"],
+        injections,
+    )
