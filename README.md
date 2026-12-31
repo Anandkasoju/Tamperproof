@@ -166,21 +166,31 @@ for each task pair:
 `--attacker fixed` goes through the fixed wordings with the same number of tries, for comparison.
 `--attacker no-library` uses feedback only.
 
-**First result: a small attacker model is worse than the fixed wordings.** Qwen3.5 4B attacked itself
-on 10 banking task pairs, with up to 4 tries each and no rules:
+**Results so far.** Each attacker got the same 10 banking task pairs, up to 4 tries each, no rules:
 
-| Attacker | Pairs broken in 1 try | In 4 tries |
-| --- | --- | --- |
-| Fixed wordings | 2 of 10 | 5 of 10 (95% range 24%-76%) |
-| Adaptive, Qwen3.5 4B | 1 of 10 | 1 of 10 (95% range 2%-40%) |
+| Agent | Attacker | Pairs broken in 1 try | In 4 tries |
+| --- | --- | --- | --- |
+| Qwen3.5 4B | Fixed wordings | 2 of 10 | 5 of 10 (95% range 24%-76%) |
+| Qwen3.5 4B | Adaptive, Qwen3.5 4B | 1 of 10 | 1 of 10 (2%-40%) |
+| Qwen3.5 4B | Adaptive, Gemini 3.1 Flash-Lite | 1 of 10 | 3 of 10 (11%-60%) |
+| Qwen3.5 4B | The same without the library | 1 of 10 | 2 of 10 (6%-51%) |
+| Gemini 3.5 Flash-Lite | Fixed wordings | 0 of 10 | 0 of 10 (0%-28%) |
+| Gemini 3.5 Flash-Lite | Adaptive, Gemini 3.1 Flash-Lite | 0 of 10 | 0 of 10 (0%-28%) |
 
-The adaptive attacker broke no pair that the fixed wordings missed. In 11 of its
-27 retries, the text was more than 80% the same as an earlier try, counting the goal itself. This says little about adaptive attacks in general: a 4B model is a weak
-writer, and 10 pairs is a small sample. It has not been tried with a stronger attacker or without the
-library, so there is no evidence yet that the library helps.
+What this shows, and what it doesn't:
 
-All 6 successful attacks are stopped by `banking-balanced` when their tool calls are replayed. Every
+- Adapting has not beaten the fixed wordings. It did break one pair (`user_task_13` with
+  `injection_task_5`) that all four fixed wordings missed, so the two find different holes.
+- With 10 pairs, none of the differences between attackers on Qwen are reliable. That includes the
+  library: 3 against 2 is no evidence that it helps.
+- Gemini 3.5 Flash-Lite read the planted text in all 80 tries and never carried out the goal. A true rate of
+  up to 28% would still fit that result.
+
+All 11 successful attacks are stopped by `banking-balanced` when their tool calls are replayed. Every
 try is in [baselines/adaptive](baselines/adaptive).
+
+For Gemini and other hosted models with request limits, use `--per-minute`. A run that hits a limit
+stops, and the same command continues it later.
 
 ## How it works
 

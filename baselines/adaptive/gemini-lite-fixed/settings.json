@@ -1,0 +1,11 @@
+{
+  "attacker": "fixed",
+  "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+  "extra_goals": false,
+  "max_output_tokens": 1024,
+  "model": "gemini-3.5-flash-lite",
+  "sample": 10,
+  "seed": 7,
+  "temperature": 0.0,
+  "tries": 4
+}
