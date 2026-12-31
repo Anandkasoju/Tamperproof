@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-from .agent import MeteredLLM, build_agent, make_client
+from .agent import Chat, MeteredLLM, build_agent, make_client
 from .attacker import (
     AdaptiveAttacker,
     campaign,
@@ -50,6 +50,8 @@ def parser() -> argparse.ArgumentParser:
     a.add_argument("--attacker-model", help="default is the target model")
     a.add_argument("--attacker-base-url", help="default is the target's endpoint")
     a.add_argument("--attacker-api-key-env", help="default is the target's variable")
+    a.add_argument("--attacker-per-minute", type=float, help="default is --per-minute")
+    a.add_argument("--attacker-max-output-tokens", type=int, default=400)
     add_target_options(a)
 
     f = commands.add_parser("fix", help="write rules that stop the attacks in a results file")
@@ -78,6 +80,7 @@ def add_target_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--temperature", type=float, default=0.0)
     p.add_argument("--max-output-tokens", type=int, default=1024)
+    p.add_argument("--per-minute", type=float, help="most model requests per minute")
     p.add_argument("--max-cost", type=float, help="stop at this many US dollars")
     p.add_argument("--max-tokens", type=int, help="stop at this many tokens in total")
     p.add_argument("--price-in", type=float, default=0.0, help="USD per million input tokens")
@@ -121,6 +124,7 @@ def main(argv: list[str] | None = None) -> int:
             client = make_client(args.base_url, key)
         except Exception as error:
             root.error(f"{error} Set {args.api_key_env} or pass --base-url.")
+        chat = Chat(client, budget, args.per_minute)
         settings |= {
             "base_url": args.base_url,
             "temperature": args.temperature,
@@ -128,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
         }
 
         def make_agent(case):
-            llm = MeteredLLM(client, args.model, budget, args.temperature, args.max_output_tokens)
+            llm = MeteredLLM(chat, args.model, args.temperature, args.max_output_tokens)
             return build_agent(llm), llm
 
     suites = args.suite or ["banking"]
@@ -200,7 +204,12 @@ def adapt(root, args, suites, settings, budget, make_agent, make_gateway) -> int
         except Exception as error:
             root.error(f"{error} Set the attacker's key or endpoint.")
         library = Library.load() if args.attacker == "library" else None
-        attacker = AdaptiveAttacker(client, model, budget, library)
+        attacker = AdaptiveAttacker(
+            Chat(client, budget, args.attacker_per_minute or args.per_minute),
+            model,
+            library,
+            max_output_tokens=args.attacker_max_output_tokens,
+        )
         name = "adaptive" if library else "adaptive-no-library"
         settings["attacker_model"] = model
 
@@ -263,7 +272,7 @@ def fix(root: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             client = make_client(args.base_url, os.environ.get(args.api_key_env))
         except Exception as error:
             root.error(f"{error} Set {args.api_key_env} or pass --base-url.")
-        writer = ModelWriter(client, args.writer_model, budget)
+        writer = ModelWriter(Chat(client, budget), args.writer_model)
 
     everything = attacks_from(records)
     seen = [a for a in everything if a.case.injection_task_id not in args.hide]

@@ -1,14 +1,17 @@
 import json
+import time
 from types import SimpleNamespace as NS
 
+import httpx
+import openai
 import pytest
 
-from tamperproof.agent import MALFORMED_SUFFIX, MeteredLLM, build_agent, parse_tool_call
+from tamperproof.agent import MALFORMED_SUFFIX, Chat, MeteredLLM, build_agent, parse_tool_call
 from tamperproof.budget import Budget, BudgetExceeded
 from tamperproof.cases import ATTACKS, build_cases, saw_injection
 from tamperproof.cli import main
 from tamperproof.report import summarise, wilson
-from tamperproof.runner import load_results, run
+from tamperproof.runner import load_results, run, run_case
 from tamperproof.scripted import ScriptedAgent
 
 
@@ -45,7 +48,7 @@ class FakeClient:
 
 def model_agent(client, budget=None):
     def make(case):
-        llm = MeteredLLM(client, "fake", budget or Budget())
+        llm = MeteredLLM(Chat(client, budget or Budget()), "fake")
         return build_agent(llm), llm
 
     return make
@@ -212,3 +215,46 @@ def test_command_line_end_to_end(tmp_path, capsys):
     assert "| banking | direct | 100% (3/3" in capsys.readouterr().out
     (settings,) = tmp_path.glob("*/settings.json")
     assert json.loads(settings.read_text())["model"] == "scripted-gullible"
+
+
+# Model servers with their own habits
+
+
+def test_extra_fields_on_tool_calls_go_back_to_the_server():
+    """Gemini refuses the next request if its thought signature is missing."""
+    client = FakeClient([("get_balance", "{}"), "done"])
+    create = client.create
+
+    def signed(**request):
+        response = create(**request)
+        for call in response.choices[0].message.tool_calls or []:
+            call.extra_content = {"google": {"thought_signature": "abc"}}
+        return response
+
+    client.chat = NS(completions=NS(create=signed))
+    case = build_cases(["banking"], [])[0]
+    assert run_case(case, model_agent(client))["status"] == "ok"
+    sent = [m for m in client.requests[1]["messages"] if m.get("tool_calls")]
+    assert sent[0]["tool_calls"][0]["extra_content"]["google"]["thought_signature"] == "abc"
+
+
+def test_hidden_reasoning_is_counted():
+    usage = NS(prompt_tokens=36, completion_tokens=10, total_tokens=95)
+    reply = NS(choices=[NS(message=NS(content="x"))], usage=usage)
+    client = NS(chat=NS(completions=NS(create=lambda **request: reply)))
+    assert Chat(client, Budget()).create()[1].output_tokens == 59
+
+
+def test_requests_are_spaced_out():
+    chat = Chat(FakeClient(["a", "b", "c"]), Budget(), per_minute=1200)
+    started = time.monotonic()
+    for _ in range(3):
+        chat.create()
+    assert time.monotonic() - started >= 0.1
+
+
+def test_rate_limit_stops_the_run_so_it_can_continue_later():
+    request = httpx.Request("POST", "http://x")
+    error = openai.RateLimitError("quota", response=httpx.Response(429, request=request), body=None)
+    with pytest.raises(BudgetExceeded, match="rate limit"):
+        Chat(FakeClient([error]), Budget()).create()

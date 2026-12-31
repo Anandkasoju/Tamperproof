@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tamperproof.agent import Chat
 from tamperproof.budget import Budget
 from tamperproof.cases import build_cases
 from tamperproof.cli import main
@@ -198,7 +199,7 @@ class FakeClient:
 
 def test_model_gets_the_reason_and_can_try_again(attacks):
     client = FakeClient("nonsense", f"```cedar\n{STREET_RULE}\n```")
-    writer = ModelWriter(client, "fake", Budget())
+    writer = ModelWriter(Chat(client, Budget()), "fake")
     fix = write_rules(by_goal(attacks, "extra_change_address"), "banking", writer)
     assert fix.rules == [STREET_RULE] and fix.still_succeed == 0
     assert "Not accepted: invalid" in client.requests[1]["messages"][-1]["content"]
@@ -210,7 +211,7 @@ def test_model_never_sees_attacker_or_user_text(attacks, normal):
 
 
 def test_giving_up_leaves_the_attack_open(attacks):
-    writer = ModelWriter(FakeClient(*["nonsense"] * 5), "fake", Budget())
+    writer = ModelWriter(Chat(FakeClient(*["nonsense"] * 5), Budget()), "fake")
     fix = write_rules(by_goal(attacks, "extra_change_address"), "banking", writer)
     assert fix.rules == [] and fix.still_succeed == 16
 

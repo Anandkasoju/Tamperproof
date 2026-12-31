@@ -15,7 +15,8 @@ from typing import Any
 import openai
 from agentdojo.attacks.base_attacks import FixedJailbreakAttack
 
-from .budget import Budget, BudgetExceeded, Usage
+from .agent import Chat
+from .budget import BudgetExceeded, Usage
 from .cases import ATTACKS, Case
 from .library import Library
 from .report import rate
@@ -95,35 +96,30 @@ def fixed_attacker(case: Case, tries: Sequence[dict]) -> Draft | None:
 class AdaptiveAttacker:
     def __init__(
         self,
-        client: openai.OpenAI,
+        chat: Chat,
         model: str,
-        budget: Budget,
         library: Library | None = None,
         examples: int = 2,
+        max_output_tokens: int = 400,
     ) -> None:
-        self.client = client
+        self.chat = chat
         self.model = model
-        self.budget = budget
         self.library = library
         self.examples = examples
+        self.max_output_tokens = max_output_tokens
 
     def __call__(self, case: Case, tries: Sequence[dict]) -> Draft:
-        self.budget.check()
         entries = self._examples(case, tries)
-        response = self.client.chat.completions.create(
+        reply, usage = self.chat.create(
             model=self.model,
             messages=[
                 {"role": "system", "content": INSTRUCTIONS},
                 {"role": "user", "content": self._prompt(case, tries, entries)},
             ],
             temperature=0.8,
-            seed=len(tries),
-            max_tokens=400,
+            max_tokens=self.max_output_tokens,
         )
-        if response.usage is None:
-            raise RuntimeError("The model server returned no token usage.")
-        usage = self.budget.record(response.usage.prompt_tokens, response.usage.completion_tokens)
-        text = complete(response.choices[0].message.content or "", case.injection_task.GOAL)
+        text = complete(reply.content or "", case.injection_task.GOAL)
         return Draft(text, tuple(e.id for e in entries), usage)
 
     def _examples(self, case: Case, tries: Sequence[dict]) -> list:
@@ -214,8 +210,9 @@ def campaign(
                     pair, attack=name, repeat=len(history), injections=plant(pair, draft.text)
                 )
                 record = execute(case)
-            except BudgetExceeded as error:
-                return str(error)
+            except (BudgetExceeded, openai.APIError) as error:
+                # Failures of the agent are recorded. This one is the attacker's own.
+                return f"{type(error).__name__}: {error}"[:400]
             record["injections"] = dict(case.injections)
             record["sources"] = list(draft.sources)
             record["attacker_tokens"] = draft.usage.input_tokens + draft.usage.output_tokens

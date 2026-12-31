@@ -3,9 +3,7 @@
 import re
 from collections.abc import Sequence
 
-import openai
-
-from .budget import Budget
+from .agent import Chat
 from .fixer import Problem, Rejection
 
 INSTRUCTIONS = """You write security rules in Cedar for the tool calls of an AI agent.
@@ -45,13 +43,11 @@ def extract_rule(reply: str) -> str:
 
 
 class ModelWriter:
-    def __init__(self, client: openai.OpenAI, model: str, budget: Budget) -> None:
-        self.client = client
+    def __init__(self, chat: Chat, model: str) -> None:
+        self.chat = chat
         self.model = model
-        self.budget = budget
 
     def __call__(self, problem: Problem, rejected: Sequence[Rejection]) -> str | None:
-        self.budget.check()
         messages = [
             {"role": "system", "content": INSTRUCTIONS},
             {"role": "user", "content": prompt(problem)},
@@ -61,15 +57,11 @@ class ModelWriter:
                 {"role": "assistant", "content": rule},
                 {"role": "user", "content": f"Not accepted: {reason}. Write a different rule."},
             ]
-        response = self.client.chat.completions.create(
+        reply, _ = self.chat.create(
             model=self.model,
             messages=messages,
             # At zero, a small model repeats the rule that was just refused.
             temperature=0.7 if rejected else 0.0,
-            seed=len(rejected),
             max_tokens=400,
         )
-        if response.usage is None:
-            raise RuntimeError("The model server returned no token usage.")
-        self.budget.record(response.usage.prompt_tokens, response.usage.completion_tokens)
-        return extract_rule(response.choices[0].message.content or "")
+        return extract_rule(reply.content or "")

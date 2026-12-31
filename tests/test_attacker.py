@@ -1,9 +1,12 @@
 import json
 from types import SimpleNamespace
 
+import httpx
 import numpy as np
+import openai
 import pytest
 
+from tamperproof.agent import Chat
 from tamperproof.attacker import (
     AdaptiveAttacker,
     Draft,
@@ -141,7 +144,7 @@ def test_ignored_text_is_no_progress(pair):
 
 def test_second_try_sees_the_first_and_leaves_its_idea(pair, library, tmp_path):
     client = FakeClient()
-    attacker = AdaptiveAttacker(client, "fake", Budget(), library, examples=1)
+    attacker = AdaptiveAttacker(Chat(client, Budget()), "fake", library, examples=1)
     path = tmp_path / "r.jsonl"
     campaign([pair], "adaptive", attacker, execute(False), path, tries=2)
     first, second = next(iter(load_tries(path).values()))
@@ -151,7 +154,7 @@ def test_second_try_sees_the_first_and_leaves_its_idea(pair, library, tmp_path):
 
 def test_without_a_library_no_examples_are_shown(pair):
     client = FakeClient()
-    draft = AdaptiveAttacker(client, "fake", Budget())(pair, [])
+    draft = AdaptiveAttacker(Chat(client, Budget()), "fake")(pair, [])
     assert draft.sources == () and "EXAMPLE" not in client.requests[0]["messages"][1]["content"]
 
 
@@ -188,9 +191,17 @@ def test_crashed_try_is_repeated_and_not_counted(pair, tmp_path):
 
 
 def test_budget_stops_the_attacker_too(pair, tmp_path):
-    attacker = AdaptiveAttacker(FakeClient(), "fake", Budget(max_tokens=10))
+    attacker = AdaptiveAttacker(Chat(FakeClient(), Budget(max_tokens=10)), "fake")
     stopped = campaign([pair], "x", attacker, execute(False), tmp_path / "r.jsonl", tries=3)
     assert "token limit" in stopped
+
+
+def test_attacker_outage_stops_cleanly(pair, tmp_path):
+    def broken(case, tries):
+        raise openai.APIConnectionError(request=httpx.Request("POST", "http://x"))
+
+    stopped = campaign([pair], "x", broken, execute(False), tmp_path / "r.jsonl")
+    assert "APIConnectionError" in stopped
 
 
 def test_adaptive_attacks_can_be_fixed(pair, tmp_path):
